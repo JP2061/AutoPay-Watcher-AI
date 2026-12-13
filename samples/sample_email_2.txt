@@ -1,0 +1,19 @@
+From: billing@spotify.com
+To: student@gmail.com
+Subject: Your Spotify Renewal 
+Date: Thu, 25 Nov 2026 10:00:00 -0700
+Content-Type: text/plain; charset=UTF-8
+
+Hello,
+
+Your Netflix subscription will automatically renew on November 15, 2026.
+
+Subscription: Spotify Premuim
+Monthly Price: $14.99
+Billing Frequency: Monthly
+Next Renewal Date: December 25, 2026
+
+To avoid being charged, cancel your subscription at least
+48 hours before your next renewal date.
+
+Thank you!
