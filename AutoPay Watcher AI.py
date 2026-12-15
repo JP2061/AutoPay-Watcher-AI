@@ -4,6 +4,7 @@ import streamlit as st
 import os
 import json
 import math
+import calendar
 import calendar_reminder as cr
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -278,7 +279,7 @@ def extract_for_dashboard(email_content, client):
     else:
         calculation_note = (
             "Recommended cancellation date: " + recommended_date.strftime("%B %d, %Y")
-            + ". Includes a 1-day safety buffer. This is a recommendation, not a guranteed deadline."
+            + ". Includes a 1-day safety buffer. This is a recommendation, not a guaranteed deadline."
         )
         if recommended_date < datetime.now().date():
             calculation_note += ("The recommended cancellation date has already passed, please review the policy.")
@@ -382,7 +383,7 @@ def main():
             st.warning(error)
         else:
             st.write("Recommended cancellation date: " + recommended_date.strftime("%B %d, %Y"))
-            st.caption("Includes a 1-day safety buffer. This is a recommendation, not a guranteed deadline.")
+            st.caption("Includes a 1-day safety buffer. This is a recommendation, not a guaranteed deadline.")
             if recommended_date < datetime.now().date():
                 st.warning("The recommended cancellation date has already passed, please review the policy.")
 

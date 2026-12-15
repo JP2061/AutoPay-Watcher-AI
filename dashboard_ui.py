@@ -8,6 +8,8 @@ integration points, not mocked as if implemented by this module.
 from __future__ import annotations
 
 from datetime import date
+import calendar
+from html import escape
 import os
 from decimal import Decimal
 import html
@@ -106,6 +108,7 @@ def render_hero(page: str) -> None:
         "Email inbox": "Bring your subscription receipts here. Your uploads remain in this local prototype.",
         "Manage records": "Keep the details accurate. Add, correct, or archive entries whenever you need.",
         "Team integration": "A small, predictable JSON interface for connecting the group's AI extraction module.",
+        "Calendar": "View upcoming renewals, trial expirations, and cancellation deadlines.",
     }
     st.markdown(
         f'<div class="hero"><div class="eyebrow">AUTOPAY WATCHER / STUDENT PROTOTYPE</div>'
@@ -132,6 +135,20 @@ def render_email_source(record: dict, section: str) -> None:
             key=f"email_dl{section}_{record['id']}",
         )
 
+# Navigate to the selected subscription's calendar month
+def open_subscription_calendar(record):
+    deadline = date.fromisoformat(record["cancellation_deadline"])
+
+    st.session_state["navigation"] = "Calendar"
+    st.session_state["calendar_month"] = deadline.month
+    st.session_state["calendar_year"] = deadline.year
+
+
+# Save the user's reminder preference
+def save_reminder_preference():
+    st.session_state["saved_reminder_days"] = (
+        st.session_state["reminder_days"]
+    )
 
 def render_subscription_card(record: dict, section: str) -> None:
     is_trial = record["record_type"] == "trial"
@@ -156,6 +173,64 @@ def render_subscription_card(record: dict, section: str) -> None:
         footer_a, footer_b = st.columns([1, 1])
         with footer_a:
             st.caption(f"Cancellation date / deadline: {readable_date(record['cancellation_deadline'])}")
+            if record.get("cancellation_deadline"):
+                buttons = st.container(horizontal=True, gap="small")
+
+                with buttons:
+                    st.button(
+                        "📅 Go to Calendar",
+                        key=f"go_calendar_{section}_{record['id']}",
+                        on_click=open_subscription_calendar,
+                        args=(record,)
+                    )
+
+                with buttons:
+                    # Generate an individual calendar reminder
+                    individual_reminder = [{
+                        "id": record["id"],
+                        "service_name": record["service_name"],
+                        "record_type": record["record_type"],
+                        "cancel_by_date": record["cancellation_deadline"],
+                        "renewal_date": record.get("renewal_date"),
+                        "trial_end_date": record.get("trial_end_date"),
+                        "amount": money(record.get("amount_cents")),
+                        "notes": record.get("cancellation_instructions")
+                    }]
+
+                    individual_ics = cr.make_subscription_events_ics(
+                        individual_reminder,
+                        reminder_days_before=st.session_state.get(
+                            "saved_reminder_days", 1
+                        )
+                    )
+
+                    event_keys = cr.calendar_event_keys(
+                        individual_ics
+                    )
+
+                    downloaded = (
+                        bool(event_keys)
+                        and set(event_keys).issubset(
+                            cr.calendar_download_history()
+                        )
+                    )
+
+                    st.download_button(
+                        label=(
+                            "Download Again (.ics)"
+                            if downloaded
+                            else "Create Calendar Event (.ics)"
+                        ),
+                        data=individual_ics,
+                        file_name=f"reminder_{record['id']}.ics",
+                        mime="text/calendar",
+                        key=f"create_event_{section}_{record['id']}",
+                        on_click=cr.mark_calendar_downloaded,
+                        args=(individual_ics,)
+                    )
+
+                    if downloaded:
+                        st.caption("✓ Previously downloaded")
         with footer_b:
             if record["cancellation_instructions"]:
                 st.caption("Cancellation instructions available ↓")
@@ -508,12 +583,650 @@ email_payload = email_for_ai(email_id)
 ''', language="python")
 
 
+# Display subscription dates and calendar reminders
+
+# Display subscription dates and connected calendar events
+def render_calendar() -> None:
+    render_hero("Calendar")
+
+    records = list_subscriptions()
+    today = date.today()
+    reminders = []
+    calendar_events = []
+
+    # Assign a different pastel color to each subscription
+    colors = [
+        "#DCE9FC",  # Light blue
+        "#EEE2FA",  # Light purple
+        "#FCE4D6",  # Light peach
+        "#DCF3E9",  # Light mint
+        "#FFF2CC",  # Light yellow
+        "#F9E1EC",  # Light pink
+        "#DDEFF2",  # Light teal
+        "#E8E8E8"   # Light gray
+    ]
+
+    # Convert stored dates into date objects
+    def parse_date(value):
+        try:
+            return date.fromisoformat(str(value))
+        except (ValueError, TypeError):
+            return None
+
+    # Collect subscription dates and related events
+    for index, record in enumerate(
+        sorted(records, key=lambda r: r["id"])
+    ):
+        service = record["service_name"]
+        cancel = parse_date(record.get("cancellation_deadline"))
+        renewal = parse_date(record.get("renewal_date"))
+        trial = parse_date(record.get("trial_end_date"))
+
+        is_trial = record.get("record_type") == "trial"
+        end_date = trial if is_trial else renewal
+
+        calendar_events.append({
+            "service": service,
+            "cancel": cancel,
+            "end": end_date,
+            "label": "Trial ends" if is_trial else "Renews",
+            "color": "#B77900" if is_trial else "#16803C",
+            "background": colors[index % len(colors)]
+        })
+
+        # Prepare cancellation and renewal events for export
+        if cancel or end_date:
+            reminders.append({
+                "id": record["id"],
+                "service_name": service,
+                "record_type": record["record_type"],
+                "cancel_by_date": cancel,
+                "renewal_date": renewal,
+                "trial_end_date": trial,
+                "amount": money(record.get("amount_cents")),
+                "notes": record.get("cancellation_instructions")
+            })
+        # Select calendar month, year, and reminder preference
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        month = st.selectbox(
+            "Month",
+            range(1, 13),
+            index=today.month - 1,
+            format_func=lambda m: calendar.month_name[m],
+            key="calendar_month"
+        )
+
+    with col2:
+        year = st.number_input(
+            "Year",
+            min_value=1900,
+            max_value=2100,
+            value=today.year,
+            step=1,
+            key="calendar_year"
+        )
+
+    with col3:
+        reminder_days = st.number_input(
+            "Change the days before cancellation",
+            min_value=0,
+            max_value=30,
+            value=st.session_state.get("saved_reminder_days", 1),
+            step=1,
+            key="reminder_days",
+            on_change=save_reminder_preference
+        )
+
+    st.subheader(f"{calendar.month_name[month]} {year}")
+
+    # Display the calendar color legend
+    st.markdown(
+        """
+        <span style="color:#16803C; font-weight:600;">
+            ● Renews
+        </span>
+        &nbsp; | &nbsp;
+        <span style="color:#B77900; font-weight:600;">
+            ● Trial ends
+        </span>
+        &nbsp; | &nbsp;
+        <span style="color:#DC0000; font-weight:600;">
+            ● Cancel
+        </span>
+        """,
+        unsafe_allow_html=True
+    )
+
+    # Calendar appearance and event styling
+    css = """
+    <style>
+    .ap-calendar {
+        font-family: Arial, sans-serif;
+        width: 100%;
+        min-width: 840px;
+        color: #222222;
+    }
+
+    .ap-weekdays {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        text-align: center;
+        font-weight: 600;
+        padding-bottom: 10px;
+    }
+
+    .ap-week {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        grid-template-rows: 32px;
+        grid-auto-rows: minmax(82px, auto);
+        min-height: 115px;
+        position: relative;
+        isolation: isolate;
+        border-top: 1px solid #DDDDDD;
+        border-left: 1px solid #DDDDDD;
+    }
+
+    .ap-day-cell {
+        background: #FFFFFF;
+        border-right: 1px solid #DDDDDD;
+        z-index: 0;
+    }
+
+    .ap-day-number {
+        font-size: 13px;
+        font-weight: 600;
+        padding: 7px;
+        z-index: 1;
+    }
+
+    .ap-today {
+        color: #2563EB;
+        font-weight: 700;
+    }
+
+    .ap-event-bar {
+        display: grid;
+        align-items: center;
+        border-radius: 6px;
+        margin: 3px 4px;
+        padding: 5px;
+        z-index: 2;
+    }
+
+    .ap-event {
+        padding: 3px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+    }
+
+    .ap-event-title {
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    .ap-service {
+        color: #222222;
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    .ap-related {
+        color: #222222;
+        font-size: 11px;
+        font-weight: 400;
+    }
+
+    .ap-arrow {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 3px;
+    }
+
+    .ap-arrow svg {
+        width: 100%;
+        height: 20px;
+    }
+
+    .ap-continuation {
+        font-size: 11px;
+        color: #555555;
+        padding: 5px;
+    }
+    </style>
+    """
+
+    # Create a dotted arrow pointing toward cancellation
+    arrow = """
+    <div class="ap-arrow">
+        <svg viewBox="0 0 100 20"
+             preserveAspectRatio="none">
+            <line x1="96" y1="10" x2="5" y2="10"
+                  stroke="#667085"
+                  stroke-width="2"
+                  stroke-dasharray="2 5"
+                  stroke-linecap="round"/>
+            <path d="M 13 4 L 4 10 L 13 16"
+                  fill="none"
+                  stroke="#667085"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"/>
+        </svg>
+    </div>
+    """
+
+    # Create the text for an individual calendar event
+    def event_card(title, color, service, related=""):
+        return f"""
+        <div class="ap-event">
+            <div class="ap-event-title" style="color:{color};">
+                ● {title}:
+            </div>
+            <div class="ap-service">{escape(str(service))}</div>
+            <div class="ap-related">{escape(related)}</div>
+        </div>
+        """
+
+    # Start the calendar on Sunday
+    cal = calendar.Calendar(firstweekday=calendar.SUNDAY)
+    weeks = cal.monthdatescalendar(year, month)
+
+    html = [css, '<div style="overflow-x:auto;">']
+    html.append('<div class="ap-calendar">')
+
+    # Display weekday headings
+    html.append('<div class="ap-weekdays">')
+
+    for day in ["Sun", "Mon", "Tue", "Wed",
+                "Thu", "Fri", "Sat"]:
+        html.append(f"<div>{day}</div>")
+
+    html.append("</div>")
+
+    # Build each week of the calendar
+    for week in weeks:
+        week_start = week[0]
+        week_end = week[-1]
+        segments = []
+
+        # Find subscription events occurring during this week
+        for event in calendar_events:
+            cancel = event["cancel"]
+            end = event["end"]
+            service = event["service"]
+            background = event["background"]
+            label = event["label"]
+            color = event["color"]
+
+            cancel_card = event_card(
+                "Cancel",
+                "#DC0000",
+                service,
+                f"{label} on {end:%b %d}" if end else ""
+            )
+
+            end_card = event_card(
+                label,
+                color,
+                service,
+                f"Cancel by {cancel:%b %d}" if cancel else ""
+            )
+
+            # Connect cancellation and renewal/trial dates
+            if cancel and end and cancel < end:
+                if cancel > week_end or end < week_start:
+                    continue
+
+                start = max(cancel, week_start)
+                finish = min(end, week_end)
+
+                first = (start - week_start).days + 1
+                last = (finish - week_start).days + 1
+                span = last - first + 1
+
+                if span == 1:
+                    if start == cancel:
+                        content = cancel_card
+                    elif start == end:
+                        content = end_card
+                    else:
+                        content = (
+                            '<div class="ap-continuation">'
+                            f'{escape(str(service))} ←'
+                            '</div>'
+                        )
+
+                else:
+                    # Show the cancellation at the left endpoint
+                    left = (
+                        cancel_card if start == cancel else
+                        '<div class="ap-continuation">'
+                        f'← {escape(str(service))}<br>'
+                        f'Cancel by {cancel:%b %d}</div>'
+                    )
+
+                    # Show renewal or trial end at the right endpoint
+                    right = (
+                        end_card if finish == end else
+                        '<div class="ap-continuation">'
+                        f'{escape(str(service))}<br>'
+                        f'{label} {end:%b %d} →</div>'
+                    )
+
+                    # Place the dotted backward arrow between events
+                    if span > 2:
+                        content = (
+                            f'<div style="grid-column:1;">{left}</div>'
+                            f'<div style="grid-column:2 / {span};">'
+                            f'{arrow}</div>'
+                            f'<div style="grid-column:{span};">'
+                            f'{right}</div>'
+                        )
+                    else:
+                        content = (
+                            f'<div style="grid-column:1;">{left}</div>'
+                            f'<div style="grid-column:2;">'
+                            f'{arrow}{right}</div>'
+                        )
+
+                segments.append({
+                    "first": first,
+                    "last": last,
+                    "background": background,
+                    "content": content
+                })
+
+            # Display individual events when dates cannot be joined
+            else:
+                for event_date, content in [
+                    (cancel, cancel_card),
+                    (end, end_card)
+                ]:
+                    if event_date and week_start <= event_date <= week_end:
+                        column = (event_date - week_start).days + 1
+
+                        segments.append({
+                            "first": column,
+                            "last": column,
+                            "background": background,
+                            "content": content
+                        })
+
+        # Assign separate rows to overlapping subscription bars
+        lanes = []
+
+        for segment in sorted(
+            segments, key=lambda s: (s["first"], s["last"])
+        ):
+            for lane_index, lane in enumerate(lanes):
+                if all(
+                    segment["last"] < item["first"]
+                    or segment["first"] > item["last"]
+                    for item in lane
+                ):
+                    lane.append(segment)
+                    segment["row"] = lane_index + 2
+                    break
+            else:
+                lanes.append([segment])
+                segment["row"] = len(lanes) + 1
+
+        total_rows = max(2, len(lanes) + 1)
+
+        html.append('<div class="ap-week">')
+
+        # Draw the calendar day cells and dates
+        for column, current_date in enumerate(week, start=1):
+            outside_month = current_date.month != month
+
+            background = (
+                "#F4F4F4" if outside_month else "#FFFFFF"
+            )
+
+            html.append(
+                f'<div class="ap-day-cell" style="'
+                f'grid-column:{column};'
+                f'grid-row:1 / {total_rows + 1};'
+                f'background:{background};"></div>'
+            )
+
+            number_class = (
+                "ap-day-number ap-today"
+                if current_date == today
+                else "ap-day-number"
+            )
+
+            day_text = str(current_date.day)
+
+            if current_date == today:
+                day_text += " — Today"
+
+            if outside_month:
+                day_text = ""
+
+            html.append(
+                f'<div class="{number_class}" style="'
+                f'grid-column:{column};grid-row:1;">'
+                f'{day_text}</div>'
+            )
+
+        # Draw the connected subscription bars
+        for segment in segments:
+            first = segment["first"]
+            last = segment["last"]
+            span = last - first + 1
+            row = segment["row"]
+            background = segment["background"]
+            content = segment["content"]
+
+            html.append(
+                f'<div class="ap-event-bar" style="'
+                f'grid-column:{first} / {last + 1};'
+                f'grid-row:{row};'
+                f'background:{background};'
+                f'grid-template-columns:repeat({span}, minmax(0, 1fr));">'
+                f'{content}</div>'
+            )
+
+        html.append("</div>")
+
+    html.append("</div></div>")
+
+    # Display the completed calendar
+    st.markdown(
+        "".join(html).replace("\n", ""),
+        unsafe_allow_html=True
+    )
+
+        # Display subscription background color legend
+    if calendar_events:
+        legend = []
+
+        for event in calendar_events:
+            legend.append(
+                f'<span style="display:inline-flex; align-items:center; gap:8px;">'
+                f'<span style="display:inline-block; width:18px; height:18px;'
+                f'background:{event["background"]}; border-radius:4px;'
+                f'border:1px solid #CCCCCC;"></span>'
+                f'{escape(str(event["service"]))}</span>'
+            )
+
+        st.markdown(
+            '<div style="display:flex; flex-wrap:wrap; gap:20px;'
+            'margin-top:12px; margin-bottom:10px; font-size:13px;">'
+            + "".join(legend) + '</div>',
+            unsafe_allow_html=True
+        )
+
+    # Display upcoming subscription events
+    st.divider()
+    st.subheader("Upcoming Events")
+
+    upcoming = []
+
+    for record in reminders:
+        cancel = record.get("cancel_by_date")
+
+        is_trial = record.get("record_type") == "trial"
+
+        end = (
+            record.get("trial_end_date")
+            if is_trial
+            else record.get("renewal_date")
+        )
+
+        if cancel and cancel >= today:
+            upcoming.append((
+                cancel, "Cancel", record, "cancel"
+            ))
+
+        if end and end >= today:
+            upcoming.append((
+                end,
+                "Trial ends" if is_trial else "Renews",
+                record,
+                "renewal"
+            ))
+
+    if not upcoming:
+        st.info("No upcoming subscription events.")
+
+    for event_date, label, record, event_type in sorted(
+        upcoming, key=lambda item: item[0]
+    ):
+        service = record["service_name"]
+
+        background = next(
+            (
+                event["background"]
+                for event in calendar_events
+                if event["service"] == service
+            ),
+            "#E8E8E8"
+        )
+
+        color = {
+            "Cancel": "#DC0000",
+            "Renews": "#16803C",
+            "Trial ends": "#B77900"
+        }[label]
+
+        event_data = cr.make_subscription_events_ics(
+            [record],
+            reminder_days_before=reminder_days,
+            event_type=event_type
+        )
+
+        downloaded = set(
+            cr.calendar_event_keys(event_data)
+        ).issubset(cr.calendar_download_history())
+
+        event_col, button_col = st.columns(
+            [4, 1], gap="small"
+        )
+
+        with event_col:
+            st.markdown(
+                f'<div style="background:{background};'
+                f'padding:12px 14px;'
+                f'border-radius:6px;'
+                f'color:#222222;">'
+                f'{event_date:%b %d, %Y} — '
+                f'<span style="color:{color};'
+                f'font-weight:600;">'
+                f'● {label}:</span> '
+                f'<strong>{escape(str(service))}</strong>'
+                f'</div>',
+                unsafe_allow_html=True
+            )
+
+        with button_col:
+            st.download_button(
+                label=(
+                    "Download Again (.ics)"
+                    if downloaded
+                    else "Create Calendar Event (.ics)"
+                ),
+                data=event_data,
+                file_name=(
+                    f"{record['id']}_{event_type}.ics"
+                ),
+                mime="text/calendar",
+                key=(
+                    f"upcoming_{record['id']}_{event_type}"
+                ),
+                on_click=cr.mark_calendar_downloaded,
+                args=(event_data,)
+            )
+
+            if downloaded:
+                st.caption("✓ Previously downloaded")
+
+        # Generate downloadable calendar reminders
+    st.divider()
+    st.subheader("Calendar Reminders")
+
+    if reminders:
+        calendar_data = cr.make_subscription_events_ics(
+            reminders,
+            reminder_days_before=reminder_days
+        )
+
+        new_events = cr.exclude_downloaded_events(
+            calendar_data
+        )
+
+        event_count = len(
+            cr.calendar_event_keys(new_events)
+        )
+
+        st.download_button(
+            label="Download All New Events (.ics)",
+            data=new_events,
+            file_name="autopay_reminders.ics",
+            mime="text/calendar",
+            disabled=(event_count == 0),
+            on_click=cr.mark_calendar_downloaded,
+            args=(new_events,)
+        )
+
+        if event_count == 0:
+            st.success(
+                "All calendar events have been downloaded."
+            )
+        else:
+            st.caption(
+                f"{event_count} new calendar events available."
+            )
+
+        st.caption(
+            "Previously downloaded events are excluded "
+            "to help prevent duplicate calendar entries."
+        )
+
+        st.caption(
+            "Import downloaded files into Google Calendar, "
+            "Outlook, or Apple Calendar."
+        )
+    else:
+        st.info("No known subscription dates available.")
+
 def render_sidebar() -> str:
     with st.sidebar:
         st.markdown("### 📅 AutoPay Watcher")
         st.caption("SUBSCRIPTION CONTROL CENTER")
         st.divider()
-        page = st.radio("Navigation", ["Overview", "Email inbox", "Manage records", "Team integration"], label_visibility="collapsed")
+        page = st.radio(
+            "Navigation",
+            ["Overview", "Email inbox", "Calendar", "Manage records", "Team integration"],
+            label_visibility="collapsed",
+            key="navigation"
+        )
         st.divider()
         st.caption("DEMO MODE")
         if st.button("✨ Load sample subscriptions", use_container_width=True):
@@ -538,6 +1251,8 @@ def render_app(ai_extractor=None, validator=None) -> None:
         render_dashboard()
     elif page == "Email inbox":
         render_mail_upload(ai_extractor=ai_extractor, validator=validator)
+    elif page == "Calendar":
+        render_calendar()
     elif page == "Manage records":
         render_manage()
     else:
